@@ -222,6 +222,14 @@
     var name = document.createElement("div");
     name.className = "price-name";
     name.textContent = item.fa;
+    if (item.img) {
+      var photo = document.createElement("img");
+      photo.src = "/assets/img/menu/" + item.img + ".webp";
+      photo.alt = "";
+      photo.width = photo.height = 44;
+      photo.loading = "lazy";
+      name.prepend(photo);
+    }
     var englishName = document.createElement("small");
     englishName.dir = "ltr";
     englishName.textContent = item.en;
