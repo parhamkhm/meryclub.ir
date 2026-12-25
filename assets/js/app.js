@@ -127,6 +127,7 @@
   function wireConfig() {
     $$(".ig-link").forEach(function (a) { a.href = MERY_CONFIG.instagram; });
 
+    $$(".directions").forEach(function (a) { a.href = MERY_CONFIG.mapsUrl; });
     var dir = $("#directionsBtn");
     var map = $("#mapCard");
     if (dir) dir.href = MERY_CONFIG.mapsUrl;
@@ -164,10 +165,44 @@
   var activeCategory = MERY_MENU[0].id;
   var menuSearchQuery = "";
 
+  function searchKey(value) {
+    return (value || "").toLowerCase().replace(/[يى]/g, "ی").replace(/ك/g, "ک")
+      .replace(/[ً-ٟ‌ـ\s-]/g, "");
+  }
+
   function menuItemMatches(item, q) {
-    var qLower = q.toLowerCase();
-    return (item.fa && item.fa.indexOf(q) !== -1) ||
-           (item.en && item.en.toLowerCase().indexOf(qLower) !== -1);
+    var key = searchKey(q);
+    return !!key && (searchKey(item.fa).includes(key) || searchKey(item.en).includes(key));
+  }
+
+  var savedItems = new Set();
+  try {
+    var stored = JSON.parse(localStorage.getItem("mery.saved") || "[]");
+    if (Array.isArray(stored)) savedItems = new Set(stored);
+  } catch (e) { /* Storage is optional. */ }
+
+  function saveControl(item, categoryId) {
+    var key = menuItemKey(categoryId, item);
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = "save-item";
+    button.setAttribute("aria-label", t.menu.save + " " + item[lang]);
+    button.setAttribute("aria-pressed", String(savedItems.has(key)));
+    button.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" width="21" height="21" stroke="currentColor" stroke-width="1.7" fill="none"><path d="M12 21 3.8 12.7C-2 6.4 6.4-1 12 5.2 17.6-1 26 6.4 20.2 12.7Z"/></svg>';
+    button.addEventListener("click", function () {
+      if (savedItems.has(key)) savedItems.delete(key);
+      else savedItems.add(key);
+      try { localStorage.setItem("mery.saved", JSON.stringify(Array.from(savedItems))); }
+      catch (e) { /* Keep in memory while this page is open. */ }
+      button.setAttribute("aria-pressed", String(savedItems.has(key)));
+      if (activeCategory === "saved" && !menuSearchQuery) {
+        var index = $$("#menuGrid .save-item").indexOf(button);
+        renderMenu();
+        var remaining = $$("#menuGrid .save-item");
+        (remaining[index] || remaining[index - 1] || $('#menuFilters [data-cat="saved"]')).focus({ preventScroll:true });
+      }
+    });
+    return button;
   }
 
   function buildMenuCard(item, categoryId, showPrices) {
@@ -194,6 +229,7 @@
       media.appendChild(iconBadge);
     }
     li.appendChild(media);
+    li.appendChild(saveControl(item, categoryId));
 
     var body = document.createElement("div");
     body.className = "p-3";
@@ -257,13 +293,16 @@
 
     /* category tabs — one category visible at a time */
     tabs.textContent = "";
-    MERY_MENU.forEach(function (cat) {
+    var saved = { id: "saved", name: {} };
+    saved.name[lang] = "♡ " + t.menu.saved;
+    [saved].concat(MERY_MENU).forEach(function (cat) {
       var b = document.createElement("button");
       b.type = "button";
       b.setAttribute("role", "tab");
       b.dataset.cat = cat.id;
       var on = !searching && cat.id === activeCategory;
       b.setAttribute("aria-selected", on ? "true" : "false");
+      b.tabIndex = on || (searching && cat.id === "saved") ? 0 : -1;
       b.textContent = cat.name[lang] || cat.name.en;
 
       b.className =
@@ -279,23 +318,35 @@
         var clearBtn = $("#menuSearchClear");
         if (clearBtn) clearBtn.hidden = true;
         renderMenu();
-        var y = panel.getBoundingClientRect().top + window.scrollY - 190;
+        var chosen = $('[aria-selected="true"]', tabs);
+        if (chosen) chosen.focus({ preventScroll: true });
+        var y = panel.getBoundingClientRect().top + window.scrollY -
+          $("#siteHeader").offsetHeight - tabs.closest(".sticky").offsetHeight - 16;
         window.scrollTo({ top: y, behavior: reduceMotion ? "auto" : "smooth" });
       });
       tabs.appendChild(b);
     });
 
+    var selected = $('[aria-selected="true"]', tabs);
+    if (selected) {
+      var rect = selected.getBoundingClientRect();
+      var bounds = tabs.getBoundingClientRect();
+      if (rect.left < bounds.left || rect.right > bounds.right) {
+        tabs.scrollLeft += rect.left + rect.width / 2 - bounds.left - bounds.width / 2;
+      }
+    }
     panel.textContent = "";
     var grid = document.createElement("ul");
     grid.className = "grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4";
 
-    if (searching) {
+    var showingSaved = !searching && activeCategory === "saved";
+    if (searching || showingSaved) {
       /* search results — flat, across every category */
       var matches = [];
       MERY_MENU.forEach(function (cat) {
         cat.items.forEach(function (item) {
           if (item.hidden) return;
-          if (menuItemMatches(item, menuSearchQuery)) matches.push({ item: item, catId: cat.id });
+          if (showingSaved ? savedItems.has(menuItemKey(cat.id, item)) : menuItemMatches(item, menuSearchQuery)) matches.push({ item: item, catId: cat.id });
         });
       });
 
@@ -306,6 +357,7 @@
       h2.textContent = matches.length
         ? t.menu.searchResults(matches.length, menuSearchQuery)
         : t.menu.searchEmpty(menuSearchQuery);
+      if (showingSaved) h2.textContent = matches.length ? t.menu.saved : t.menu.emptySaved;
       header.appendChild(h2);
       panel.appendChild(header);
 
@@ -316,9 +368,9 @@
       var cat = MERY_MENU.filter(function (c) { return c.id === activeCategory; })[0] || MERY_MENU[0];
 
       var catHeader = document.createElement("div");
-      catHeader.className = "reveal is-in mb-8 flex flex-col items-center gap-4 text-center";
+      catHeader.className = "reveal is-in flex items-center text-center";
       var iconWrap = document.createElement("span");
-      iconWrap.className = "inline-flex size-16 items-center justify-center rounded-full bg-oak/12 text-oak-ink";
+      iconWrap.className = "inline-flex items-center justify-center rounded-full bg-oak/12 text-oak-ink";
       iconWrap.innerHTML =
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" class="size-8">' +
         (MENU_ICONS[cat.id] || '<circle cx="12" cy="12" r="8"/>') + "</svg>";
@@ -346,6 +398,16 @@
     var clearBtn = $("#menuSearchClear");
     if (!input || !clearBtn) return;
 
+    $("#menuFilters").addEventListener("keydown", function (event) {
+      var buttons = $$("button", this);
+      var index = buttons.indexOf(event.target);
+      if (index < 0 || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      var delta = (event.key === "ArrowRight") === (lang === "en") ? 1 : -1;
+      var next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 :
+        (index + delta + buttons.length) % buttons.length;
+      buttons[next].click();
+    });
     var timer;
     input.addEventListener("input", function () {
       clearBtn.hidden = input.value.length === 0;
@@ -357,6 +419,7 @@
     });
 
     clearBtn.addEventListener("click", function () {
+      clearTimeout(timer);
       input.value = "";
       clearBtn.hidden = true;
       menuSearchQuery = "";
@@ -403,6 +466,7 @@
       var btn = document.createElement("button");
       btn.type = "button";
       btn.className = "group flex w-24 cursor-pointer flex-col items-center gap-2.5 text-center";
+      btn.setAttribute("aria-label", alt);
       btn.addEventListener("click", function () { openViewer(index); });
 
       var rings = document.createElement("span");
@@ -585,7 +649,7 @@
 
   function wireChrome() {
     var header = $("#siteHeader");
-    // The header starts transparent so it blends into the hero video, then
+    // The header starts transparent so it blends into the hero image, then
     // solidifies on scroll. Pages with no hero (e.g. /comments) have nothing
     // dark for a transparent header to blend into, so keep it solid always.
     var hasHero = !!$("#top");
@@ -615,6 +679,15 @@
       });
     });
 
+    document.addEventListener("keydown", function (event) {
+      if (event.key === "Escape" && !nav.hidden) {
+        toggle.click();
+        toggle.focus();
+      }
+    });
+    langHooks.push(function () {
+      toggle.setAttribute("aria-label", nav.hidden ? t.nav.openMenu : t.nav.closeMenu);
+    });
     $("#langToggle").addEventListener("click", function () {
       applyLanguage(lang === "fa" ? "en" : "fa");
     });
@@ -622,34 +695,79 @@
 
   /* -- looping footage: reduced-motion default + a pause control ----------- */
 
+  function wireShowcase() {
+    var video = $("#heroVideo");
+    if (!video) return;
+    var slides = $$(".showcase > *");
+    var playback = $("#heroPlayback");
+    var index = 0;
+    var wantsPlayback = !reduceMotion;
+    var visible = true;
+
+    function paintPlayback() {
+      playback.classList.toggle("playing", !video.paused);
+      playback.setAttribute("aria-label", video.paused ? t.hero.playVideo : t.hero.pauseVideo);
+    }
+    function syncPlayback() {
+      if (index === 0 && wantsPlayback && visible && !document.hidden) {
+        video.play().catch(paintPlayback);
+      } else {
+        video.pause();
+      }
+    }
+    function paintSlide() {
+      slides.forEach(function (slide, i) { slide.classList.toggle("current", index === i); });
+      playback.hidden = index !== 0;
+      $(".slide-count").textContent = String(index + 1).padStart(2, "0");
+      $(".track").style.setProperty("--offset", index * 100 + "%");
+      $("#slideName").textContent = t.hero.slides[index];
+      paintPlayback();
+    }
+    video.addEventListener("play", paintPlayback);
+    video.addEventListener("pause", paintPlayback);
+    playback.addEventListener("click", function () {
+      wantsPlayback = video.paused;
+      syncPlayback();
+    });
+    $$(".slides [data-step]").forEach(function (button) {
+      button.addEventListener("click", function () {
+        index = (index + Number(button.dataset.step) + slides.length) % slides.length;
+        paintSlide();
+        syncPlayback();
+      });
+    });
+    if ("IntersectionObserver" in window) {
+      new IntersectionObserver(function (entries) {
+        visible = entries[0].intersectionRatio >= 0.2;
+        syncPlayback();
+      }, { threshold: 0.2 }).observe(video);
+    }
+    document.addEventListener("visibilitychange", syncPlayback);
+    langHooks.push(paintSlide);
+    paintSlide();
+    syncPlayback();
+  }
+
   function wireVideo() {
-    var videos = $$("video");
+    var video = $("#story video");
     var btn = $("#videoToggle");
     var iPause = $("#videoIconPause");
     var iPlay = $("#videoIconPlay");
-    if (!btn) return;
-
-    /* Someone who asked the system for less motion should not be handed an
-       autoplaying loop; they get the poster frame and can opt in. */
-    var paused = reduceMotion;
+    if (!btn || !video) return;
 
     function paint() {
-      videos.forEach(function (v) {
-        if (paused) { v.pause(); }
-        else { var p = v.play(); if (p && p.catch) p.catch(function () {}); }
-      });
-      iPause.classList.toggle("hidden", paused);
-      iPlay.classList.toggle("hidden", !paused);
-      btn.setAttribute("aria-pressed", paused ? "true" : "false");
-      btn.setAttribute("aria-label", paused ? t.hero.playVideo : t.hero.pauseVideo);
+      iPause.classList.toggle("hidden", video.paused);
+      iPlay.classList.toggle("hidden", !video.paused);
+      btn.setAttribute("aria-label", video.paused ? t.hero.playVideo : t.hero.pauseVideo);
     }
 
-    if (reduceMotion) {
-      videos.forEach(function (v) { v.removeAttribute("autoplay"); v.pause(); });
-    }
+    video.addEventListener("play", paint);
+    video.addEventListener("pause", paint);
+    btn.addEventListener("click", function () {
+      if (video.paused) video.play().catch(paint);
+      else video.pause();
+    });
     paint();
-
-    btn.addEventListener("click", function () { paused = !paused; paint(); });
     langHooks.push(paint);
   }
 
@@ -664,7 +782,7 @@
     var submitBtn = $("#clubSubmit");
     var submitLabel = $("#clubSubmitLabel");
     var loadedAtInput = $("#clubFormLoadedAt");
-    var IRAN_MOBILE = /^09\d{9}$/;
+
 
     loadedAtInput.value = String(Date.now());
 
@@ -766,8 +884,9 @@
 
     /* client-side hint only — the server is the real gatekeeper */
     $("#clubPhone").addEventListener("blur", function () {
-      var v = this.value.trim();
-      if (v && !IRAN_MOBILE.test(v)) {
+      var v = this.value.replace(/[۰-۹٠-٩]/g, function (d) { return String(d.charCodeAt(0) & 15); })
+        .replace(/[\s-]/g, "").replace(/^(?:\+98|0098)9/, "09");
+      if (v && !/^09\d{9}$/.test(v)) {
         this.setCustomValidity(t.club.errors.invalid_phone);
       } else {
         this.setCustomValidity("");
@@ -1036,7 +1155,14 @@
         newCard.style.opacity = "1";
       });
 
+      var fallbackTimer = setTimeout(settle, 650);
       function settle() {
+        clearTimeout(fallbackTimer);
+        if (!stageEl.contains(newCard)) {
+          stageEl.style.height = "";
+          isAnimating = false;
+          return;
+        }
         newCard.removeEventListener("transitionend", settle);
         oldCard.remove();
         newCard.classList.remove("is-sliding");
@@ -1102,6 +1228,10 @@
 
     var reviews = [];
     var gridState = "loading";
+    var page = 1, pages = 1, request = 0;
+    var back = $("#reviewBack"), more = $("#reviewMore");
+    back.addEventListener("click", function () { fetchAll(page - 1); });
+    more.addEventListener("click", function () { fetchAll(page + 1); });
 
     function renderStatus(key) {
       gridEl.innerHTML = "";
@@ -1112,6 +1242,10 @@
     }
 
     function renderGrid() {
+      $("#reviewPages").hidden = pages <= 1;
+      back.disabled = page <= 1;
+      more.disabled = page >= pages;
+      $("#reviewPage").textContent = digits(page) + " / " + digits(pages);
       if (!reviews.length) { gridState = "empty"; renderStatus("empty"); return; }
       gridState = "ready";
       gridEl.innerHTML = "";
@@ -1130,15 +1264,27 @@
       });
     });
 
-    function fetchAll() {
-      fetch("/api/reviews", { credentials: "same-origin" })
+    function fetchAll(next) {
+      var version = ++request;
+      back.disabled = more.disabled = true;
+      fetch("/api/reviews?page=" + (next || page), { credentials: "same-origin" })
         .then(function (r) { return r.json(); })
         .then(function (data) {
+          if (version !== request) return;
           if (!data.ok) throw new Error("bad response");
           reviews = data.reviews || [];
+          page = data.page || 1;
+          pages = data.pages || 1;
           renderGrid();
+          if (next) gridEl.scrollIntoView({block:"start"});
         })
-        .catch(function () { gridState = "loadError"; renderStatus("loadError"); });
+        .catch(function () {
+          if (version !== request) return;
+          gridState = "loadError";
+          renderStatus(gridState);
+          back.disabled = page <= 1;
+          more.disabled = page >= pages;
+        });
     }
 
     langHooks.push(function () {
@@ -1190,6 +1336,7 @@
     var doneBtn = $("#reviewModalDone");
 
     var verifiedPhone = null;
+    var modalVersion = 0;
     var lastFocusBeforeModal = null;
 
     var modalTitle = $("#reviewModalTitle");
@@ -1244,6 +1391,13 @@
     }
 
     function closeModal() {
+      modalVersion++;
+      verifiedPhone = null;
+      phoneForm.reset();
+      reviewForm.reset();
+      phoneSubmitBtn.disabled = formSubmitBtn.disabled = phoneInput.readOnly = false;
+      phoneSubmitLabel.textContent = t.reviews.form.continueBtn;
+      formSubmitLabel.textContent = t.reviews.form.submit;
       modal.hidden = true;
       document.body.style.overflow = "";
       document.removeEventListener("keydown", onModalKey);
@@ -1275,6 +1429,9 @@
       e.preventDefault();
       if (phoneSubmitBtn.disabled) return;
       phoneMsg.innerHTML = "";
+      var version = modalVersion;
+      var submittedPhone = phoneInput.value.trim();
+      phoneInput.readOnly = true;
       phoneSubmitBtn.disabled = true;
       phoneSubmitLabel.textContent = t.reviews.form.checking;
 
@@ -1282,14 +1439,15 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "same-origin",
-        body: JSON.stringify({ phone: phoneInput.value }),
+        body: JSON.stringify({ phone: submittedPhone }),
       })
         .then(function (r) { return r.json().then(function (data) { return { status: r.status, data: data }; }); })
         .then(function (res) {
+          if (version !== modalVersion) return;
           if (res.data.ok) {
-            verifiedPhone = phoneInput.value.trim();
-            formLoadedAtInput.value = String(Date.now());
+            verifiedPhone = submittedPhone;
             reviewForm.reset();
+            formLoadedAtInput.value = String(Date.now());
             formMsg.innerHTML = "";
             showStep("form");
             displayNameInput.focus();
@@ -1299,8 +1457,10 @@
             showMsg(phoneMsg, (t.reviews.form.errors[res.data.code]) || res.data.error || t.reviews.form.errors.generic);
           }
         })
-        .catch(function () { showMsg(phoneMsg, t.reviews.form.errors.network); })
+        .catch(function () { if (version === modalVersion) showMsg(phoneMsg, t.reviews.form.errors.network); })
         .then(function () {
+          if (version !== modalVersion) return;
+          phoneInput.readOnly = false;
           phoneSubmitBtn.disabled = false;
           phoneSubmitLabel.textContent = t.reviews.form.continueBtn;
         });
@@ -1310,6 +1470,7 @@
       e.preventDefault();
       if (formSubmitBtn.disabled) return;
       formMsg.innerHTML = "";
+      var version = modalVersion;
       formSubmitBtn.disabled = true;
       formSubmitLabel.textContent = t.reviews.form.submitting;
 
@@ -1328,6 +1489,7 @@
       })
         .then(function (r) { return r.json().then(function (data) { return { status: r.status, data: data }; }); })
         .then(function (res) {
+          if (version !== modalVersion) return;
           if (res.data.ok) {
             showStep("success");
             reviewSubmittedHooks.forEach(function (fn) { fn(); });
@@ -1337,8 +1499,9 @@
             showMsg(formMsg, (t.reviews.form.errors[res.data.code]) || res.data.error || t.reviews.form.errors.generic);
           }
         })
-        .catch(function () { showMsg(formMsg, t.reviews.form.errors.network); })
+        .catch(function () { if (version === modalVersion) showMsg(formMsg, t.reviews.form.errors.network); })
         .then(function () {
+          if (version !== modalVersion) return;
           formSubmitBtn.disabled = false;
           formSubmitLabel.textContent = t.reviews.form.submit;
         });
@@ -1361,6 +1524,7 @@
     safe(wireConfig);
     safe(function () { applyLanguage(saved === "en" ? "en" : "fa"); });
     safe(wireChrome);
+    safe(wireShowcase);
     safe(wireVideo);
     safe(wireViewer);
     safe(wireClub);

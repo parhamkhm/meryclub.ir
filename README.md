@@ -30,10 +30,11 @@ assets/
   js/                   i18n.js, menu-data.js, gallery-data.js, site-config.js, app.js
   img/, video/, fonts/  static media, self-hosted fonts (no Google Fonts dependency)
 server/
+  admin-store.js        SQLite session store for the admin API
   server.js             Express app: club signup API + admin API
   db.js                 SQLite schema + seed data (node:sqlite, no extra dependency)
   config.example.json   template for server/config.json (never committed — see below)
-  public/               the admin panel (index.html + app.js)
+  public/               the admin panel (index.html, admin.css, app.js)
 menu-photo-prompts.md   AI image-generation prompts for menu items still missing photos
 menu-demo.html          early layout exploration for the tabbed menu (not linked from nav)
 ```
@@ -83,34 +84,34 @@ the Google Maps link.
 
 ## Local development
 
-Requires Node.js 18+ (the backend uses the built-in `node:sqlite` module,
-available from Node 22.5+; the production server runs Node 22).
+Use Node.js 24 for development and tests. The backend requires built-in `node:sqlite`.
 
 ```bash
-npm install                # installs Tailwind CLI (root)
-npm run watch               # rebuilds assets/css/styles.css on change
-```
-
-To run the backend locally with the real site served from the same origin
-(needed for the Customer Club form's `/api/...` calls to work):
-
-```bash
+npm ci
+npm run build
 cd server
-npm install
-cp config.example.json config.json   # then fill in real values, see below
-MERY_SERVE_ROOT="/absolute/path/to/this/repo" \
-MERY_INSECURE_COOKIES=1 \
-PORT=3210 node server.js
+npm ci
+npm test
+cp config.example.json config.json
+# Fill in the credentials described below before starting the local server.
+node dev-server.js
 ```
 
-Then open `http://localhost:3210/`. `MERY_INSECURE_COOKIES` is for local
-`http://` testing only — production (behind HTTPS via nginx) never sets it, so
-admin session cookies stay `Secure`.
+Open `http://localhost:3210/` or `http://localhost:3210/club-admin/`.
+Tests create isolated temporary databases and credentials and remove them when finished.
 
-(`server/dev-server.js` sets the same three env vars in-process and then
-requires `server.js` — a convenience entry point for tools that can't set
-environment variables before launching a command, e.g. `.claude/launch.json`'s
-`server` config. Not used in production.)
+For deployment, copy `server.js`, `admin-store.js`, `db.js` and the complete
+`public/` directory together. Keep the configuration and SQLite files outside
+the public web root. Set a random session secret of at least 32 characters.
+Restarting with this update requires staff to sign in again.
+
+Use `node server.js` in production and leave `MERY_SERVE_ROOT` unset. The dev
+entry point enables HTTP cookies for local use only. The production reverse
+proxy must terminate HTTPS on the same host, forward the original Host,
+set X-Forwarded-Proto to the request scheme, and replace X-Forwarded-For
+with the actual visitor address. The backend listens on loopback.
+Admin writes require a matching Origin. Menu batches are transactional
+and use the previous price to detect conflicting edits.
 
 ### `server/config.json` (not committed — see `config.example.json`)
 

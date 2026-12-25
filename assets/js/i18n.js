@@ -19,15 +19,15 @@ const MERY_I18N = {
       story: "داستان ما",
       club: "باشگاه مشتریان",
       instagram: "اینستاگرام",
-      find: "ما را بیابید",
+      reviews: "نظرات", find: "تماس با ما",
       openMenu: "باز کردن منوی ناوبری",
       closeMenu: "بستن منوی ناوبری",
     },
 
     hero: {
-      line1: "قهوه.",
-      line2: "صبحانه.",
-      line3: "مکث.",
+      name: "کافه مری", kicker: "MERY COFFEE CLUB",
+      prev: "نمای قبلی", next: "نمای بعدی",
+      slides: ["فضای داخلی کافه مری", "لاته", "کروسان", "آیس لاته"],
       tagline: "مکث روزانه‌ی شما",
       cta: "دیدن منو",
       scroll: "بچرخانید",
@@ -40,8 +40,10 @@ const MERY_I18N = {
       eyebrow: "منوی کامل",
       title: "چه میل دارید؟",
       intro:
-        "همهٔ نوشیدنی‌ها با دانهٔ تازه رست‌شده و شیر تازه آماده می‌شوند. برای دیدن هر بخش، دسته‌ای را انتخاب کنید.",
+        "با زدن قلب روی عکس، انتخابتان را ذخیره کنید.",
       all: "همه",
+      saved: "علاقه‌مندی‌ها", save: "ذخیرهٔ",
+      emptySaved: "برای ذخیرهٔ نوشیدنی یا غذای دلخواهتان، قلب روی عکس را بزنید.",
       signature: "پیشنهاد مری",
       priceSoon: "به‌زودی",
       priceVariable: "قیمت متغیر",
@@ -152,7 +154,7 @@ const MERY_I18N = {
       eyebrow: "صدای مشتری‌های مری",
       title: "همه‌ی نظرات",
       subtitle: "همه‌ی نظرات تأییدشده، به ترتیب بیشترین ابراز علاقه — از عزیزانی که تجربه‌شان را با مری به اشتراک گذاشتند.",
-      backHome: "بازگشت به صفحه‌ی اصلی",
+      backHome: "بازگشت به صفحه‌ی اصلی", back: "قبلی", next: "بعدی",
     },
 
     ig: {
@@ -205,15 +207,15 @@ const MERY_I18N = {
       story: "Our Story",
       club: "Customer Club",
       instagram: "Instagram",
-      find: "Find Us",
+      reviews: "Reviews", find: "Find Us",
       openMenu: "Open navigation menu",
       closeMenu: "Close navigation menu",
     },
 
     hero: {
-      line1: "Coffee.",
-      line2: "Brunch.",
-      line3: "Pause.",
+      name: "Mery Coffee Club", kicker: "RASHT, IRAN",
+      prev: "Previous slide", next: "Next slide",
+      slides: ["Inside Mery Coffee Club", "Latte", "Croissant", "Iced latte"],
       tagline: "Your Daily Pause",
       cta: "View Menu",
       scroll: "Scroll",
@@ -226,8 +228,10 @@ const MERY_I18N = {
       eyebrow: "Full Menu",
       title: "What are you having?",
       intro:
-        "Everything is made to order with freshly roasted beans and fresh milk. Pick a category to jump to it.",
+        "Tap the heart on a photo to save your favorites on this device.",
       all: "All",
+      saved: "Favorites", save: "Save",
+      emptySaved: "Tap the heart on a photo to save a favorite here.",
       signature: "House favourite",
       priceSoon: "Soon",
       priceVariable: "Price varies",
@@ -338,7 +342,7 @@ const MERY_I18N = {
       eyebrow: "From our customers",
       title: "All Reviews",
       subtitle: "Every approved review, ranked by reactions — from the people who shared their Mery experience.",
-      backHome: "Back to the homepage",
+      backHome: "Back to the homepage", back: "Previous", next: "Next",
     },
 
     ig: {

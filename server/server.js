@@ -10,26 +10,39 @@ const db = require("./db");
 const CONFIG_PATH = process.env.MERY_CONFIG_PATH || path.join(__dirname, "config.json");
 const config = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
 
+const AdminStore = require("./admin-store");
 const app = express();
-app.set("trust proxy", 1); // behind nginx
-app.use(helmet());
+const local = Boolean(process.env.MERY_SERVE_ROOT);
+const cookieName = local ? "mery.dev." + (process.env.PORT || 3210) : "mery.admin";
+const cookieOptions = {
+  path: "/api/admin", httpOnly: true, secure: !local, sameSite: "strict"
+};
+if (typeof config.sessionSecret !== "string" || config.sessionSecret.length < 32 ||
+    !config.adminUser || !/^\$2[aby]\$\d{2}\$.{53}$/.test(config.adminPassHash)) {
+  throw new Error("Provide a valid admin configuration and a session secret of at least 32 characters.");
+}
+if (!local) app.set("trust proxy", "loopback");
+app.use(helmet({
+  contentSecurityPolicy: { directives: {
+    "frame-ancestors": ["'none'"], "form-action": ["'self'"],
+    ...(local ? {"upgrade-insecure-requests": null} : {})
+  }},
+  strictTransportSecurity: local ? false : {},
+  frameguard: { action: "deny" }
+}));
+app.use("/api", (req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  next();
+});
 app.use(express.json({ limit: "10kb" }));
-app.use(
-  session({
-    name: "mery.sid",
-    secret: config.sessionSecret,
-    resave: false,
-    saveUninitialized: false,
-    cookie: {
-      httpOnly: true,
-      // Secure cookies require HTTPS. Production always runs behind nginx TLS;
-      // MERY_INSECURE_COOKIES exists only for local http:// testing.
-      secure: !process.env.MERY_INSECURE_COOKIES,
-      sameSite: "lax",
-      maxAge: 1000 * 60 * 60 * 8, // 8h
-    },
-  })
-);
+app.use("/api/admin", session({
+  name: cookieName,
+  secret: config.sessionSecret,
+  store: new AdminStore(db),
+  resave: false,
+  saveUninitialized: false,
+  cookie: { ...cookieOptions, maxAge: 8 * 3600000 }
+}));
 
 // ---- helpers ---------------------------------------------------------
 
@@ -41,7 +54,7 @@ function requireAdmin(req, res, next) {
 // Defense-in-depth CSRF check for state-changing admin routes: same-origin only.
 function requireSameOrigin(req, res, next) {
   const origin = req.get("origin");
-  if (origin && new URL(origin).host !== req.get("host")) {
+  if (origin !== req.protocol + "://" + req.get("host")) {
     return res.status(403).json({ ok: false, error: "cross-origin request rejected" });
   }
   next();
@@ -50,7 +63,25 @@ function requireSameOrigin(req, res, next) {
 const IRAN_MOBILE = /^09\d{9}$/;
 
 function normalizePhone(raw) {
-  return String(raw || "").trim().replace(/[\s-]/g, "");
+  if (typeof raw !== "string") return "";
+  return raw.replace(/[۰-۹٠-٩]/g, d => String(d.charCodeAt(0) & 15))
+    .replace(/[\s-]/g, "").replace(/^(?:\+98|0098)9/, "09");
+}
+
+function cleanText(value, maxLength) {
+  return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
+}
+
+function transaction(work) {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = work();
+    db.exec("COMMIT");
+    return result;
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
 }
 
 function readMenuPriceOverrides() {
@@ -89,11 +120,11 @@ app.post("/api/club/join", joinLimiter, (req, res) => {
 
   // too-fast submission is a strong bot signal
   const elapsed = Date.now() - Number(formLoadedAt || 0);
-  if (!formLoadedAt || Number.isNaN(elapsed) || elapsed < 1500) {
+  if (!(Number.isSafeInteger(formLoadedAt) && formLoadedAt > 0) || elapsed < 1500) {
     return res.status(400).json({ ok: false, code: "invalid_request", error: "درخواست نامعتبر است." });
   }
 
-  const cleanName = String(name || "").trim().slice(0, 80);
+  const cleanName = cleanText(name, 80);
   const cleanPhone = normalizePhone(phone);
 
   if (cleanName.length < 2) {
@@ -104,10 +135,10 @@ app.post("/api/club/join", joinLimiter, (req, res) => {
   }
 
   let month = null, day = null;
-  if (birthMonth || birthDay) {
+  if (birthMonth != null || birthDay != null) {
     month = Number(birthMonth);
     day = Number(birthDay);
-    if (!Number.isInteger(month) || month < 1 || month > 12 || !Number.isInteger(day) || day < 1 || day > 31) {
+    if (!Number.isInteger(month) || month < 1 || month > 12 || !Number.isInteger(day) || day < 1 || day > (month <= 6 ? 31 : 30)) {
       return res.status(400).json({ ok: false, code: "invalid_birthday", error: "تاریخ تولد نامعتبر است." });
     }
   }
@@ -120,8 +151,6 @@ app.post("/api/club/join", joinLimiter, (req, res) => {
   const insertMember = db.prepare(
     "INSERT INTO members (name, phone, birth_month, birth_day) VALUES (?, ?, ?, ?)"
   );
-  const memberInfo = insertMember.run(cleanName, cleanPhone, month, day);
-
   const descRow = db.prepare("SELECT value FROM loyalty_settings WHERE key = 'welcome_reward_description'").get();
   const daysRow = db.prepare("SELECT value FROM loyalty_settings WHERE key = 'welcome_reward_valid_days'").get();
   const description = descRow ? descRow.value : "هدیهٔ خوش‌آمدگویی";
@@ -131,7 +160,10 @@ app.post("/api/club/join", joinLimiter, (req, res) => {
   const insertReward = db.prepare(
     "INSERT INTO rewards (member_id, type, description, expires_at) VALUES (?, 'welcome', ?, ?)"
   );
-  insertReward.run(memberInfo.lastInsertRowid, description, expiresAt);
+  transaction(() => {
+    const memberInfo = insertMember.run(cleanName, cleanPhone, month, day);
+    insertReward.run(memberInfo.lastInsertRowid, description, expiresAt);
+  });
 
   return res.json({
     ok: true,
@@ -190,7 +222,7 @@ app.post("/api/reviews", reviewSubmitLimiter, (req, res) => {
 
   // too-fast submission is a strong bot signal
   const elapsed = Date.now() - Number(formLoadedAt || 0);
-  if (!formLoadedAt || Number.isNaN(elapsed) || elapsed < 1500) {
+  if (!(Number.isSafeInteger(formLoadedAt) && formLoadedAt > 0) || elapsed < 1500) {
     return res.status(400).json({ ok: false, code: "invalid_request", error: "درخواست نامعتبر است." });
   }
 
@@ -204,9 +236,9 @@ app.post("/api/reviews", reviewSubmitLimiter, (req, res) => {
     return res.status(403).json({ ok: false, code: "not_member", error: "فقط اعضای باشگاه مشتریان می‌توانند نظر ثبت کنند." });
   }
 
-  const cleanName = String(displayName || "").trim().slice(0, REVIEW_NAME_MAXLEN);
-  const cleanBody = String(body || "").trim().slice(0, REVIEW_BODY_MAXLEN);
-  const cleanTag = String(itemTag || "").trim().slice(0, REVIEW_TAG_MAXLEN) || null;
+  const cleanName = cleanText(displayName, REVIEW_NAME_MAXLEN);
+  const cleanBody = cleanText(body, REVIEW_BODY_MAXLEN);
+  const cleanTag = cleanText(itemTag, REVIEW_TAG_MAXLEN) || null;
 
   if (cleanName.length < 2) {
     return res.status(400).json({ ok: false, code: "invalid_name", error: "نام نمایشی را کامل وارد کنید." });
@@ -227,7 +259,7 @@ app.post("/api/reviews", reviewSubmitLimiter, (req, res) => {
 // reactions given from /comments (prompt 2) count toward this ranking too.
 function computeTop8() {
   const rows = db.prepare(
-    "SELECT id FROM reviews WHERE status = 'approved' ORDER BY reaction_count DESC, created_at DESC LIMIT 8"
+    "SELECT id FROM reviews WHERE status = 'approved' ORDER BY reaction_count DESC, created_at DESC, id DESC LIMIT 8"
   ).all();
   const ids = rows.map((r) => r.id);
   const computedAt = Date.now();
@@ -257,21 +289,21 @@ app.get("/api/reviews/top8", (req, res) => {
 
   const placeholders = ids.map(() => "?").join(",");
   const rows = db.prepare(
-    `SELECT id, display_name, body, item_tag, reaction_count, created_at FROM reviews WHERE id IN (${placeholders})`
+    `SELECT id, display_name, body, item_tag, reaction_count, created_at FROM reviews WHERE status = 'approved' AND id IN (${placeholders})`
   ).all(...ids);
   const byId = new Map(rows.map((r) => [r.id, r]));
   const ordered = ids.map((id) => byId.get(id)).filter(Boolean);
   res.json({ ok: true, reviews: ordered });
 });
 
-// Full approved pool for the /comments page — sorted by reaction count like
-// the homepage top 8, but computed live on every request rather than cached,
-// since there's no display limit here for a stale ranking to protect against.
+// Keep legacy clients working, while the comments page requests bounded pages.
 app.get("/api/reviews", (req, res) => {
+  const total = db.prepare("SELECT count(*) AS total FROM reviews WHERE status='approved'").get().total;
+  const paging = pageInfo(req.query, total);
   const rows = db.prepare(
-    "SELECT id, display_name, body, item_tag, reaction_count, created_at FROM reviews WHERE status = 'approved' ORDER BY reaction_count DESC, created_at DESC LIMIT 500"
-  ).all();
-  res.json({ ok: true, reviews: rows });
+    "SELECT id, display_name, body, item_tag, reaction_count, created_at FROM reviews WHERE status = 'approved' ORDER BY reaction_count DESC, created_at DESC, id DESC LIMIT ? OFFSET ?"
+  ).all(paging.limit,paging.offset);
+  res.json({ ok:true, ...paging, reviews:rows });
 });
 
 const reactionLimiter = rateLimit({
@@ -288,7 +320,7 @@ const reactionLimiter = rateLimit({
 // enough to stop casual repeat-clicking on a café site, not a security boundary.
 app.post("/api/reviews/:id/react", reactionLimiter, (req, res) => {
   const id = Number(req.params.id);
-  const fingerprint = String((req.body || {}).fingerprint || "").trim().slice(0, 100);
+  const fingerprint = cleanText(req.body?.fingerprint, 100);
 
   if (!Number.isInteger(id) || id <= 0 || fingerprint.length < 8) {
     return res.status(400).json({ ok: false, code: "invalid_request", error: "درخواست نامعتبر است." });
@@ -297,15 +329,17 @@ app.post("/api/reviews/:id/react", reactionLimiter, (req, res) => {
   const review = db.prepare("SELECT id, reaction_count FROM reviews WHERE id = ? AND status = 'approved'").get(id);
   if (!review) return res.status(404).json({ ok: false, code: "not_found", error: "نظر یافت نشد." });
 
-  try {
-    db.prepare("INSERT INTO reactions (review_id, fingerprint) VALUES (?, ?)").run(id, fingerprint);
-  } catch (err) {
-    return res.json({ ok: true, alreadyReacted: true, reactionCount: review.reaction_count });
-  }
-
-  db.prepare("UPDATE reviews SET reaction_count = reaction_count + 1 WHERE id = ?").run(id);
-  const updated = db.prepare("SELECT reaction_count FROM reviews WHERE id = ?").get(id);
-  res.json({ ok: true, alreadyReacted: false, reactionCount: updated.reaction_count });
+  const result = transaction(() => {
+    const inserted = db.prepare(
+      "INSERT INTO reactions (review_id, fingerprint) VALUES (?, ?) ON CONFLICT(review_id, fingerprint) DO NOTHING"
+    ).run(id, fingerprint);
+    if (inserted.changes) {
+      db.prepare("UPDATE reviews SET reaction_count = reaction_count + 1 WHERE id = ?").run(id);
+    }
+    const updated = db.prepare("SELECT reaction_count FROM reviews WHERE id = ?").get(id);
+    return { alreadyReacted: !inserted.changes, reactionCount: updated.reaction_count };
+  });
+  res.json({ ok: true, ...result });
 });
 
 // ---- admin: auth -------------------------------------------------------
@@ -313,22 +347,34 @@ app.post("/api/reviews/:id/react", reactionLimiter, (req, res) => {
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
+  skipSuccessfulRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
   message: { ok: false, error: "تلاش بیش‌ازحد. کمی بعد دوباره امتحان کنید." },
 });
 
-app.post("/api/admin/login", loginLimiter, requireSameOrigin, (req, res) => {
+app.post("/api/admin/login", requireSameOrigin, loginLimiter, (req, res, next) => {
   const { username, password } = req.body || {};
-  if (username !== config.adminUser || !bcrypt.compareSync(String(password || ""), config.adminPassHash)) {
-    return res.status(401).json({ ok: false, error: "نام کاربری یا رمز عبور اشتباه است." });
-  }
-  req.session.isAdmin = true;
-  res.json({ ok: true });
+  const candidate = typeof password === "string" ? password : "";
+  bcrypt.compare(candidate, config.adminPassHash, (err, matches) => {
+    if (err) return next(err);
+    if (!matches || !candidate || username !== config.adminUser) {
+      return res.status(401).json({ ok:false, error:"نام کاربری یا رمز عبور اشتباه است." });
+    }
+    req.session.regenerate(err => {
+      if (err) return next(err);
+      req.session.isAdmin = true;
+      req.session.save(err => err ? next(err) : res.json({ ok:true }));
+    });
+  });
 });
 
-app.post("/api/admin/logout", requireSameOrigin, (req, res) => {
-  req.session.destroy(() => res.json({ ok: true }));
+app.post("/api/admin/logout", requireSameOrigin, (req, res, next) => {
+  req.session.destroy(err => {
+    if (err) return next(err);
+    res.clearCookie(cookieName, cookieOptions);
+    res.json({ ok:true });
+  });
 });
 
 app.get("/api/admin/session", (req, res) => {
@@ -337,15 +383,57 @@ app.get("/api/admin/session", (req, res) => {
 
 // ---- admin: members ------------------------------------------------------
 
-app.get("/api/admin/members", requireAdmin, (req, res) => {
-  const q = String(req.query.q || "").trim().replace(/[\s-]/g, "");
-  const members = q
-    ? db.prepare("SELECT * FROM members WHERE phone LIKE ? OR name LIKE ? ORDER BY id DESC").all(`%${q}%`, `%${q}%`)
-    : db.prepare("SELECT * FROM members ORDER BY id DESC LIMIT 500").all();
+// Use the café's local calendar day for reporting. SQLite timestamps are UTC.
+app.get("/api/admin/summary", requireAdmin, (req, res) => {
+  const members = db.prepare("SELECT count(*) AS total FROM members").get().total;
+  const rewards = db.prepare(`
+    SELECT count(*) FILTER (WHERE redeemed_at IS NOT NULL) AS used,
+           count(*) FILTER (WHERE redeemed_at IS NULL AND julianday(expires_at) >= julianday('now')) AS active
+    FROM rewards`).get();
+  const pending = db.prepare("SELECT count(*) AS total FROM reviews WHERE status='pending'").get().total;
+  const days = db.prepare(`
+    WITH RECURSIVE calendar(day) AS (
+      SELECT date('now','+210 minutes','-29 days')
+      UNION ALL SELECT date(day,'+1 day') FROM calendar WHERE day < date('now','+210 minutes')
+    ), joins AS (
+      SELECT date(created_at,'+210 minutes') AS day, count(*) AS total
+      FROM members WHERE created_at >= datetime('now','-31 days') GROUP BY 1
+    )
+    SELECT day, coalesce(total,0) AS total FROM calendar LEFT JOIN joins USING(day) ORDER BY day
+  `).all();
+  res.json({ ok:true, members, pending, ...rewards, days });
+});
 
-  const rewardStmt = db.prepare("SELECT * FROM rewards WHERE member_id = ? ORDER BY id DESC");
-  const withRewards = members.map((m) => ({ ...m, rewards: rewardStmt.all(m.id) }));
-  res.json({ ok: true, members: withRewards });
+function pageInfo(query, total) {
+  const limit = query.page ? 20 : 500;
+  const pages = Math.max(1, Math.ceil(total / limit));
+  const page = Math.min(pages, Math.max(1, parseInt(query.page, 10) || 1));
+  return { page, pages, total, limit, offset: (page - 1) * limit };
+}
+
+function searchTerm(q) {
+  return String(q || "").slice(0, 100).trim().replace(/[۰-۹٠-٩]/g, d => String(d.charCodeAt(0) & 15))
+    .replace(/ك/g, "ک").replace(/ي/g, "ی").replace(/[\s‌-]/g, "").toLowerCase();
+}
+
+app.get("/api/admin/members", requireAdmin, (req, res) => {
+  const q = searchTerm(req.query.q);
+  const from = ` FROM members m LEFT JOIN rewards r ON r.id=(
+    SELECT id FROM rewards WHERE member_id=m.id ORDER BY id DESC LIMIT 1
+  ) WHERE (instr(replace(replace(replace(replace(replace(lower(m.name),' ',''),'‌',''),'-',''),'ك','ک'),'ي','ی'),?) OR instr(m.phone,?))`;
+  const filters = {
+    active: " AND r.redeemed_at IS NULL AND julianday(r.expires_at)>=julianday('now')",
+    expired: " AND r.redeemed_at IS NULL AND julianday(r.expires_at)<julianday('now')",
+    used: " AND r.redeemed_at IS NOT NULL"
+  };
+  const filter = Object.hasOwn(filters, req.query.reward) ? filters[req.query.reward] : "";
+  const total = db.prepare("SELECT count(*) AS total" + from + filter).get(q,q).total;
+  const paging = pageInfo(req.query, total);
+  const order = req.query.order === "old" ? " ASC" : " DESC";
+  const members = db.prepare("SELECT m.*" + from + filter + " ORDER BY m.id" + order + " LIMIT ? OFFSET ?")
+    .all(q,q,paging.limit,paging.offset);
+  const rewards = db.prepare("SELECT * FROM rewards WHERE member_id = ? ORDER BY id DESC");
+  res.json({ ok:true, ...paging, members:members.map(m => ({ ...m, rewards:rewards.all(m.id) })) });
 });
 
 app.post("/api/admin/rewards/:id/redeem", requireAdmin, requireSameOrigin, (req, res) => {
@@ -369,7 +457,7 @@ app.get("/api/admin/settings", requireAdmin, (req, res) => {
 
 app.post("/api/admin/settings", requireAdmin, requireSameOrigin, (req, res) => {
   const { description, validDays } = req.body || {};
-  const cleanDesc = String(description || "").trim().slice(0, 200);
+  const cleanDesc = cleanText(description, 200);
   const cleanDays = Number(validDays);
 
   if (cleanDesc.length < 2) {
@@ -390,7 +478,6 @@ app.post("/api/admin/settings", requireAdmin, requireSameOrigin, (req, res) => {
     "INSERT INTO settings_audit (key, old_value, new_value) VALUES (?, ?, ?)"
   );
 
-  const txn = db.exec ? null : null; // node:sqlite has no built-in transaction helper here; do it manually
   db.exec("BEGIN");
   try {
     for (const [key, value] of updates) {
@@ -422,22 +509,36 @@ app.get("/api/admin/menu-prices", requireAdmin, (req, res) => {
   res.json({ ok: true, overrides: readMenuPriceOverrides() });
 });
 
+const savePrice = db.prepare(
+  `INSERT INTO menu_price_overrides (item_key, price_json, updated_at) VALUES (?, ?, datetime('now'))
+   ON CONFLICT(item_key) DO UPDATE SET price_json = excluded.price_json, updated_at = excluded.updated_at`
+);
+const currentPrice = db.prepare("SELECT price_json FROM menu_price_overrides WHERE item_key=?");
+
 app.post("/api/admin/menu-prices", requireAdmin, requireSameOrigin, (req, res) => {
-  const itemKey = String((req.body || {}).itemKey || "").trim();
-  const price = normalizeMenuPrice((req.body || {}).price);
-
-  if (!/^[a-z0-9][a-z0-9:-]{0,199}$/.test(itemKey)) {
-    return res.status(400).json({ ok: false, error: "آیتم منو نامعتبر است." });
+  // Support the previous single-item editor as well as an atomic batch.
+  const entries = Array.isArray(req.body?.changes) ? req.body.changes : [req.body];
+  const keys = new Set();
+  for (const entry of entries) {
+    if (typeof entry?.itemKey !== "string" || !/^[a-z0-9][a-z0-9:-]{0,199}$/.test(entry.itemKey)
+        || keys.has(entry.itemKey) || normalizeMenuPrice(entry.price) === undefined) {
+      return res.status(400).json({ ok:false, error:"نام یا قیمت محصول نامعتبر است." });
+    }
+    keys.add(entry.itemKey);
   }
-  if (price === undefined) {
-    return res.status(400).json({ ok: false, error: "قیمت باید یک عدد صحیح، دو قیمت یا وضعیت معتبر باشد." });
-  }
-
-  db.prepare(
-    `INSERT INTO menu_price_overrides (item_key, price_json, updated_at) VALUES (?, ?, datetime('now'))
-     ON CONFLICT(item_key) DO UPDATE SET price_json = excluded.price_json, updated_at = excluded.updated_at`
-  ).run(itemKey, JSON.stringify(price));
-  res.json({ ok: true });
+  if (!entries.length) return res.status(400).json({ok:false, error:"محصولی انتخاب نشده است."});
+  const saved = transaction(() => {
+    for (const entry of entries) {
+      if (!Object.hasOwn(entry, "previous")) continue;
+      const actual = currentPrice.get(entry.itemKey)?.price_json;
+      const expected = entry.previous === "default" ? undefined : JSON.stringify(entry.previous);
+      if (actual !== expected) return false;
+    }
+    for (const entry of entries) savePrice.run(entry.itemKey, JSON.stringify(entry.price));
+    return true;
+  });
+  if (!saved) return res.status(409).json({ok:false, error:"قیمت‌ها تغییر کرده‌اند. صفحه را به‌روز کنید."});
+  res.json({ ok:true });
 });
 
 app.delete("/api/admin/menu-prices/:itemKey", requireAdmin, requireSameOrigin, (req, res) => {
@@ -445,7 +546,13 @@ app.delete("/api/admin/menu-prices/:itemKey", requireAdmin, requireSameOrigin, (
   if (!/^[a-z0-9][a-z0-9:-]{0,199}$/.test(itemKey)) {
     return res.status(400).json({ ok: false, error: "آیتم منو نامعتبر است." });
   }
-  db.prepare("DELETE FROM menu_price_overrides WHERE item_key = ?").run(itemKey);
+  if (Object.hasOwn(req.body || {}, "previous")) {
+    const deleted = db.prepare("DELETE FROM menu_price_overrides WHERE item_key = ? AND price_json = ?")
+      .run(itemKey, JSON.stringify(req.body.previous));
+    if (!deleted.changes) return res.status(409).json({ok:false, error:"قیمت تغییر کرده است. صفحه را به‌روز کنید."});
+  } else {
+    db.prepare("DELETE FROM menu_price_overrides WHERE item_key = ?").run(itemKey);
+  }
   res.json({ ok: true });
 });
 
@@ -453,10 +560,13 @@ app.delete("/api/admin/menu-prices/:itemKey", requireAdmin, requireSameOrigin, (
 
 app.get("/api/admin/reviews", requireAdmin, (req, res) => {
   const status = ["pending", "approved", "rejected"].includes(req.query.status) ? req.query.status : "pending";
-  const rows = db.prepare(
-    "SELECT * FROM reviews WHERE status = ? ORDER BY created_at DESC LIMIT 500"
-  ).all(status);
-  res.json({ ok: true, reviews: rows });
+  const q = searchTerm(req.query.q);
+  const from = ` FROM reviews WHERE status=? AND instr(
+    replace(replace(replace(replace(replace(lower(display_name || phone || body || coalesce(item_tag,'')),' ',''),'‌',''),'-',''),'ك','ک'),'ي','ی'),?)`;
+  const paging = pageInfo(req.query, db.prepare("SELECT count(*) AS total" + from).get(status,q).total);
+  const reviews = db.prepare("SELECT *" + from + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?")
+    .all(status,q,paging.limit,paging.offset);
+  res.json({ ok:true, ...paging, reviews });
 });
 
 app.post("/api/admin/reviews/:id/approve", requireAdmin, requireSameOrigin, (req, res) => {
@@ -502,10 +612,22 @@ app.use("/club-admin", express.static(path.join(__dirname, "public")));
 // club signup form's relative /api/ calls work without a separate proxy.
 // Production never sets this — nginx serves the static site there instead.
 if (process.env.MERY_SERVE_ROOT) {
-  app.use(express.static(process.env.MERY_SERVE_ROOT));
+  const root = path.resolve(process.env.MERY_SERVE_ROOT);
+  app.use("/assets", express.static(path.join(root, "assets"), { index:false }));
+  app.get(["/", "/index.html"], (req, res) => res.sendFile(path.join(root, "index.html")));
+  app.get(["/comments", "/comments/index.html"], (req, res) => res.sendFile(path.join(root, "comments/index.html")));
 }
 
-const PORT = process.env.PORT || 3210;
-app.listen(PORT, "127.0.0.1", () => {
-  console.log(`meryclub-api listening on 127.0.0.1:${PORT}`);
+app.use("/api", (req, res) => res.status(404).json({ ok:false, code:"not_found" }));
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = err.status >= 400 && err.status < 500 ? err.status : 500;
+  if (status === 500) console.error("Server error", err.code || err.name);
+  res.status(status).json({ ok:false, code: status === 500 ? "server_error" : "invalid_request",
+    error: status === 500 ? "خطای سرور. دوباره تلاش کنید." : "درخواست نامعتبر است." });
+});
+
+const PORT = Number(process.env.PORT || 3210);
+const listener = app.listen(PORT, "127.0.0.1", () => {
+  console.log("meryclub-api listening on 127.0.0.1:" + listener.address().port);
 });

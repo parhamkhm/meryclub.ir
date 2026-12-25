@@ -5,7 +5,6 @@
 const path = require("node:path");
 
 process.env.MERY_SERVE_ROOT = process.env.MERY_SERVE_ROOT || path.join(__dirname, "..");
-process.env.MERY_INSECURE_COOKIES = process.env.MERY_INSECURE_COOKIES || "1";
 process.env.PORT = process.env.PORT || "3210";
 
 require("./server.js");

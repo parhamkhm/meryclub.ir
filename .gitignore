@@ -31,3 +31,6 @@ meryclub.ir github repo.txt
 
 # Contains SSH access credentials — never commit
 ssh access for cloud.txt
+
+# Isolated test databases and temporary authentication fixtures
+server/test/fixture-*/
